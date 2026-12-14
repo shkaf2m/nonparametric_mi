@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 from mutinfo.estimators.knn import KSG, WKL
 from sklearn.cross_decomposition import CCA
-from estimators import KL
+from kl_estimator import KL
 import scipy.stats as sps
 import pickle
 import tqdm
@@ -63,10 +63,6 @@ def process_sample(sample, sample_size, sample_id, is_normal_sample):
     return results
 
 def run_on_benchmark(benchmark_path, out_dir, n_jobs=-1):
-    if not benchmark_path.name.startswith("quadratic_gamma_mixed"):
-        return
-    
-    print(benchmark_path.name)
     with benchmark_path.open("rb") as f:
         benchmark = pickle.load(f)
     
