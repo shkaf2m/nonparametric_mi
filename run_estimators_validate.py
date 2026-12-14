@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 from mutinfo.estimators.knn import KSG, WKL
 from sklearn.cross_decomposition import CCA
+from estimators import KL
 import scipy.stats as sps
 import pickle
 import tqdm
@@ -10,16 +11,14 @@ import pandas as pd
 import argparse
 
 import os
+from joblib import Parallel, delayed, parallel_config
+
 import warnings
 warnings.filterwarnings("ignore")
-from functools import partial
 
-import numpy as numpy
-
-def estimate_cca_normal(X, Y, n_components=4):
+def estimate_cca_normal(X, Y):
     cca = CCA(
         n_components=min(
-            n_components,
             X.shape[1],
             Y.shape[1],
             X.shape[0] - 1
@@ -37,71 +36,94 @@ def estimate_cca_normal(X, Y, n_components=4):
 
     return -0.5 * np.log1p(-rho_squared).sum()
 
-def estimate_cca_uniform(X, Y, n_components=3):
-    cca = CCA(
-        n_components=min(
-            n_components,
-            X.shape[1],
-            Y.shape[1],
-            X.shape[0] - 1
+def process_sample(sample, sample_size, sample_id, is_normal_sample):
+
+    estimators = {
+        "KSG": KSG(k_neighbors=1),
+        "KL": KL(
+            k_neighbors=1, tree_kwargs={}
         )
-    )
+    }
 
-    # uniform to gaussian
+    if is_normal_sample:
+        estimators["CCA"] = estimate_cca_normal
+    
+    results = []
 
-    gaussian_X = sps.norm(0, 1).ppf(X)
-    gaussian_Y = sps.norm(0, 1).ppf(Y)
+    for name, estimator in estimators.items():
+        results.append({
+            "estimator": name,
+            "sample_size": sample_size,
+            "sample_id": sample_id,
+            "label": sample["label"],
+            "true_mi": sample["MI"],
+            "score": float(estimator(sample["X"], sample["Y"])),
+        })
 
-    X_c, Y_c = cca.fit_transform(gaussian_X, gaussian_Y)
+    return results
 
-    rho = np.array([
-        np.corrcoef(X_c[:, i], Y_c[:, i])[0, 1]
-        for i in range(cca.n_components)
-    ])
-
-    rho_squared = np.clip(rho ** 2, 0, 1 - 1e-10)
-
-    return -0.5 * np.log1p(-rho_squared).sum()
-
-def run_on_benchmark(benchmark_path, out_dir):
-    with open(benchmark_path, "rb") as f:
+def run_on_benchmark(benchmark_path, out_dir, n_jobs=-1):
+    if not benchmark_path.name.startswith("quadratic_gamma_mixed"):
+        return
+    
+    print(benchmark_path.name)
+    with benchmark_path.open("rb") as f:
         benchmark = pickle.load(f)
     
-    out_name = Path(benchmark_path).stem + "_results.csv"
-    estimators = {
-        "CCA": estimate_cca_normal,
-        "KSG": KSG(k_neighbors=5),
-        "WKL": WKL(k_neighbors=10),
-    }
+    is_normal = benchmark_path.name.startswith("normal")
+
     results = []
-    for sample_size, samples in benchmark.items():
-        for elem in tqdm.tqdm(samples, desc=f"N={sample_size}"):
-            X, Y = elem["X"], elem["Y"]
-            true_mi = elem["MI"]
 
-            for name, estimator in estimators.items():
-                if name == "CCA" and Path(benchmark_path).stem.startswith("uniform"):
-                    hat_mi = float(estimate_cca_uniform(X, Y))
-                else:
-                    hat_mi = float(estimator(X, Y))
+    with parallel_config(
+        backend="loky",
+        inner_max_num_threads=1
+    ):
+        with Parallel(
+            n_jobs=n_jobs,
+            return_as="generator_unordered"
+        ) as parallel:
+            for sample_size, samples in sorted(benchmark.items()):
 
-                results.append({
-                    "estimator": name,
-                    "sample_size": sample_size,
-                    "true_mi": true_mi,
-                    "hat_mi": hat_mi,
-                    "error": hat_mi - true_mi,
-                })
+                desc = f"{benchmark_path.stem}, N={sample_size}"
 
-    df = pd.DataFrame(results)
-    df.to_csv(os.path.join(out_dir, out_name), index=False)
+                tasks = parallel(
+                    delayed(process_sample)(
+                        sample,
+                        sample_size,
+                        sample_id,
+                        is_normal
+                    )
+                    for sample_id, sample in enumerate(samples)
+                )
+                for sample_results in tqdm.tqdm(
+                    tasks,
+                    total=len(samples),
+                    desc=desc
+                ):
+                    results.extend(sample_results)
+
+    scores = pd.DataFrame(results).sort_values(
+        ["sample_size", "sample_id", "estimator"]
+    )
+
+    scores.to_csv(
+        out_dir / f"{benchmark_path.stem}_results.csv",
+        index=False
+    )
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Сгенерировать и сохранить бенчмарк")
-    ap.add_argument("--benchmarks", required=True, help="папка с бенчмарками")
-    ap.add_argument("--out", required=True, help="директория для результатов")
+    ap.add_argument("--benchmarks", required=True, help="папка с бенчмарками", type=Path)
+    ap.add_argument("--out", required=True, help="директория для результатов", type=Path)
+    ap.add_argument("--n-jobs", type=int, default=-1, help="Количество процессов (-1 — все доступные CPU)")
     args = ap.parse_args()
-    os.makedirs(args.out, exist_ok=True)
-    for benchmark_name in os.listdir(args.benchmarks):
-        benchmark_path = os.path.join(args.benchmarks, benchmark_name)
-        run_on_benchmark(benchmark_path, args.out)
+
+    paths = sorted(args.benchmarks.glob("*.pkl"))
+    if args.benchmarks.is_file() and args.benchmarks.suffix == ".pkl":
+        paths = [args.benchmarks]
+    if not paths:
+        parser.error(f"Не найдены бенчмарки .pkl: {args.benchmarks}")
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    for path in paths:
+        run_on_benchmark(path, args.out, n_jobs=args.n_jobs)
