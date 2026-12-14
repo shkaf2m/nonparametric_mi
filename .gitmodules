@@ -1,0 +1,3 @@
+[submodule "thirdparty/mutinfo"]
+    path = thirdparty/mutinfo
+    url = https://github.com/VanessB/mutinfo.git
