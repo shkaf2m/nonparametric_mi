@@ -2,6 +2,7 @@ import argparse
 from pathlib import Path
 import re
 
+import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.ticker import ScalarFormatter
 from scipy.stats import t

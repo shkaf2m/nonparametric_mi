@@ -6,6 +6,7 @@ from pathlib import Path
 from textwrap import fill
 
 import matplotlib.pyplot as plt
+from matplotlib.ticker import ScalarFormatter
 import pandas as pd
 from independ_visualize import draw_auc_figure, load_auc_tables
 from validate_visualize_split import DISTRIBUTION_TITLES, ESTIMATOR_STYLES
